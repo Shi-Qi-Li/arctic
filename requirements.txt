@@ -8,6 +8,7 @@ chardet
 Pillow
 pyrender
 pytorch_lightning==2.0.0
+setuptools<82
 scipy
 smplx==0.1.28
 tqdm
