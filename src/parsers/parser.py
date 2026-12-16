@@ -12,13 +12,15 @@ def construct_args():
         "--method",
         type=str,
         default=None,
-        choices=[None, "arctic_sf", "arctic_lstm", "field_sf", "field_lstm"],
+        choices=[None, "arctic_sf", "arctic_lstm", "field_sf", "field_sf_knn", "field_sf_learned", "field_lstm"],
     )
     parser.add_argument("--exp_key", type=str, default=None)
     parser.add_argument("--extraction_mode", type=str, default=None)
     parser.add_argument("--img_feat_version", type=str, default=None)
     parser.add_argument("--window_size", type=int, default=None)
     parser.add_argument("--eval", action="store_true")
+    parser.add_argument("--template_frame", default="canonical", choices=["canonical", "rest"],
+                        help="field_sf_knn/field_sf_learned: object template orientation (rest: hoi_gen convention)")
     parser = add_generic_args(parser)
     args = EasyDict(vars(parser.parse_args()))
 
@@ -26,7 +28,7 @@ def construct_args():
         import src.parsers.configs.arctic_sf as config
     elif args.method in ["arctic_lstm"]:
         import src.parsers.configs.arctic_lstm as config
-    elif args.method in ["field_sf"]:
+    elif args.method in ["field_sf", "field_sf_knn", "field_sf_learned"]:
         import src.parsers.configs.field_sf as config
     elif args.method in ["field_lstm"]:
         import src.parsers.configs.field_lstm as config
@@ -56,7 +58,7 @@ def construct_args():
     args.max_dist = 0.10  # distance range the model predicts on
     args.ego_image_scale = 0.3
 
-    if args.method in ["field_sf", "field_lstm"]:
+    if args.method in ["field_sf", "field_sf_knn", "field_sf_learned", "field_lstm"]:
         args.project = "interfield"
     else:
         args.project = "arctic"

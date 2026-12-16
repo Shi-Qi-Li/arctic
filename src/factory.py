@@ -12,7 +12,7 @@ from src.datasets.tempo_inference_dataset_eval import TempoInferenceDatasetEval
 def fetch_dataset_eval(args, seq=None):
     if args.method in ["arctic_sf"]:
         DATASET = ArcticDatasetEval
-    elif args.method in ["field_sf"]:
+    elif args.method in ["field_sf", "field_sf_knn", "field_sf_learned"]:
         DATASET = ArcticDatasetEval
     elif args.method in ["arctic_lstm", "field_lstm"]:
         DATASET = TempoInferenceDatasetEval
@@ -31,7 +31,7 @@ def fetch_dataset_devel(args, is_train, seq=None):
             DATASET = ArcticDataset
         else:
             DATASET = ArcticDataset
-    elif args.method in ["field_sf"]:
+    elif args.method in ["field_sf", "field_sf_knn", "field_sf_learned"]:
         if is_train:
             DATASET = ArcticDataset
         else:
@@ -135,6 +135,10 @@ def fetch_model(args):
         from src.models.arctic_lstm.wrapper import ArcticLSTMWrapper as Wrapper
     elif args.method in ["field_sf"]:
         from src.models.field_sf.wrapper import FieldSFWrapper as Wrapper
+    elif args.method in ["field_sf_knn"]:
+        from src.hoigen.arctic_wrapper import FieldSFKNNWrapper as Wrapper
+    elif args.method in ["field_sf_learned"]:
+        from src.hoigen.arctic_wrapper import FieldSFLearnedWrapper as Wrapper
     elif args.method in ["field_lstm"]:
         from src.models.field_lstm.wrapper import FieldLSTMWrapper as Wrapper
     else:
