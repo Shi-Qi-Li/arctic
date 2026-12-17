@@ -77,13 +77,16 @@ class HandTemplates:
 
 @torch.no_grad()
 def field_targets(targets: dict, mano_r, mano_l, max_dist: float = 0.1) -> dict:
-    """Hand vertices from MANO parameters, then the four nearest-neighbour distance fields clamped to [0, max_dist]
-    (as src.callbacks.process.process_generic.prepare_interfield)."""
+    """Hand vertices (stored ones, `verts.r`/`verts.l`, or from MANO parameters), then the four nearest-neighbour
+    distance fields clamped to [0, max_dist] (as src.callbacks.process.process_generic.prepare_interfield)."""
     from pytorch3d.ops import knn_points
 
     B = targets["object.v"].shape[0]
     V = {}
     for s, layer in (("r", mano_r), ("l", mano_l)):
+        if f"verts.{s}" in targets:
+            V[s] = targets[f"verts.{s}"].float()
+            continue
         V[s] = layer(global_orient=targets[f"mano.go.{s}"], hand_pose=targets[f"mano.hp.{s}"],
                      betas=torch.zeros(B, 10, device=targets["object.v"].device),
                      transl=targets[f"mano.transl.{s}"]).vertices
@@ -95,14 +98,18 @@ def field_targets(targets: dict, mano_r, mano_l, max_dist: float = 0.1) -> dict:
     return out
 
 
-def frame_metrics(pred: dict, gt: dict, is_valid: torch.Tensor) -> dict:
+def frame_metrics(pred: dict, gt: dict, is_valid: torch.Tensor, present: dict | None = None) -> dict:
     """ARCTIC's avg/ho and avg/oh per frame (mm): mean |gt - pred| over the hand (object) vertices, averaged over the
-    two hands; NaN where the frame is not valid."""
+    hands; NaN where the frame is not valid. present {'r','l'}: [B] masks of annotated hands (default: both)."""
     def err(k):
         return (gt[k] - pred[k].float()).abs().mean(1)
 
-    ho = (err("dist.ro") + err("dist.lo")) / 2 * 1000
-    oh = (err("dist.or") + err("dist.ol")) / 2 * 1000
+    ones = torch.ones_like(is_valid, dtype=torch.float32)
+    pr = (present or {}).get("r", ones).float()
+    pl = (present or {}).get("l", ones).float()
+    cnt = (pr + pl).clamp(min=1e-9)
+    ho = (err("dist.ro") * pr + err("dist.lo") * pl) / cnt * 1000
+    oh = (err("dist.or") * pr + err("dist.ol") * pl) / cnt * 1000
     nan = torch.full_like(ho, float("nan"))
     v = is_valid > 0
     return {"avg/ho": torch.where(v, ho, nan), "avg/oh": torch.where(v, oh, nan)}

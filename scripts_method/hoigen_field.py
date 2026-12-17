@@ -56,9 +56,18 @@ class Runner:
         return op.join(paths.OUT_ROOT, self.args.split_dir, f"{self.args.protocol}_{split}.json")
 
     def loader(self, split, train):
-        ds = HoiGenFieldDataset(self.split_file(split), train=train, hands_mean=self.hands_mean,
-                                max_seqs=self.args.max_seqs, template_frame=self.args.template_frame)
-        logger.info(f"{split}: {len(ds.seqs)} seqs, {len(ds)} frames")
+        if self.args.dataset == "hocap":
+            assert not train, "HO-Cap is a test set"
+            from src.hoigen.hocap_data import HoCapFieldDataset
+
+            ds = HoCapFieldDataset(template_frame=self.args.template_frame, subset=self.args.hocap_subset,
+                                   hands=self.args.hocap_hands, max_seqs=self.args.max_seqs)
+            logger.info(f"HO-Cap ({self.args.hocap_hands}-hand sequences, {self.args.hocap_subset} frames): "
+                        f"{len(ds.seqs)} seqs, {len(ds)} frames")
+        else:
+            ds = HoiGenFieldDataset(self.split_file(split), train=train, hands_mean=self.hands_mean,
+                                    max_seqs=self.args.max_seqs, template_frame=self.args.template_frame)
+            logger.info(f"{split}: {len(ds.seqs)} seqs, {len(ds)} frames")
         return DataLoader(ds, batch_size=self.args.batch_size if train else self.args.test_batch_size,
                           shuffle=train, num_workers=self.args.num_workers, pin_memory=True, drop_last=train,
                           persistent_workers=train and self.args.num_workers > 0)
@@ -149,29 +158,40 @@ class Runner:
         losses, ho, oh = [], [], []
         acc = {"acc/ho": [], "acc/oh": []}
         buf = {}  # seq_idx -> lists of per-frame arrays (for the acceleration metrics)
+        frame_step = getattr(loader.dataset, "frame_step", 1)
 
         def flush(si):
             b = buf.pop(si)
             cat = {k: np.concatenate(v) for k, v in b.items()}
             order = np.argsort(cat["j"])
             cat = {k: v[order] for k, v in cat.items()}
-            if len(cat["j"]) < 3 or np.any(np.diff(cat["j"]) != 1):
+            step = np.diff(cat["j"])
+            if len(step) < 2 or step.min() <= 0:
                 return
-            iv = cat["is_valid"] > 0
-            a_ro = accel_error(cat["gt.dist.ro"], cat["pred.dist.ro"], iv & (cat["right_valid"] > 0), fps)
-            a_lo = accel_error(cat["gt.dist.lo"], cat["pred.dist.lo"], iv & (cat["left_valid"] > 0), fps)
-            a_or = accel_error(cat["gt.dist.or"], cat["pred.dist.or"], iv, fps)
-            a_ol = accel_error(cat["gt.dist.ol"], cat["pred.dist.ol"], iv, fps)
-            with np.errstate(all="ignore"):
-                acc["acc/ho"].append(np.nanmean(np.stack([a_ro, a_lo]), 0))
-                acc["acc/oh"].append(np.nanmean(np.stack([a_or, a_ol]), 0))
+            # acceleration over each run of consecutive frames (consecutive = the dataset's sampling step: 1 for
+            # hoi_gen, 3 for HO-Cap at 10 fps); a subset of frames (e.g. contact only) breaks into several runs
+            runs = np.split(np.arange(len(cat["j"])), np.where(step != frame_step)[0] + 1)
+            for run in runs:
+                if len(run) < 3:
+                    continue
+                c = {k: v[run] for k, v in cat.items()}
+                iv = c["is_valid"] > 0
+                pr, pl = c["present.r"] > 0, c["present.l"] > 0
+                a_ro = accel_error(c["gt.dist.ro"], c["pred.dist.ro"], iv & pr & (c["right_valid"] > 0), fps)
+                a_lo = accel_error(c["gt.dist.lo"], c["pred.dist.lo"], iv & pl & (c["left_valid"] > 0), fps)
+                a_or = accel_error(c["gt.dist.or"], c["pred.dist.or"], iv & pr, fps)
+                a_ol = accel_error(c["gt.dist.ol"], c["pred.dist.ol"], iv & pl, fps)
+                with np.errstate(all="ignore"):
+                    acc["acc/ho"].append(np.nanmean(np.stack([a_ro, a_lo]), 0))
+                    acc["acc/oh"].append(np.nanmean(np.stack([a_or, a_ol]), 0))
 
         for bi, batch in enumerate(loader):
             if max_batches and bi >= max_batches:
                 break
             loss, _, pred, gt, targets, meta = self.step(batch, False)
             losses.append(loss.item())
-            m = frame_metrics(pred, gt, targets["is_valid"])
+            present = {s: targets[f"present.{s}"] for s in ("r", "l") if f"present.{s}" in targets}
+            m = frame_metrics(pred, gt, targets["is_valid"], present or None)
             ho.append(m["avg/ho"].cpu().numpy())
             oh.append(m["avg/oh"].cpu().numpy())
             if per_seq_acc:
@@ -182,6 +202,10 @@ class Runner:
                     items = {"j": meta["j"].cpu().numpy()[sel], "is_valid": targets["is_valid"].cpu().numpy()[sel],
                              "right_valid": targets["right_valid"].cpu().numpy()[sel],
                              "left_valid": targets["left_valid"].cpu().numpy()[sel]}
+                    for s_ in ("r", "l"):  # annotated hands (HO-Cap); hoi_gen always has both
+                        pk = f"present.{s_}"
+                        items[pk] = (targets[pk] if pk in targets else torch.ones_like(targets["is_valid"])
+                                     ).cpu().numpy()[sel]
                     for k in ("dist.ro", "dist.lo", "dist.or", "dist.ol"):
                         items[f"gt.{k}"] = gt[k][torch.as_tensor(sel, device=self.dev)].cpu().numpy()
                         items[f"pred.{k}"] = pred[k][torch.as_tensor(sel, device=self.dev)].cpu().numpy()
@@ -202,9 +226,13 @@ class Runner:
     def eval_split(self):
         a = self.args
         loader = self.loader(a.split, False)
-        res = self.evaluate(loader, per_seq_acc=True)
-        res.update({"ckpt": a.load_ckpt, "protocol": a.protocol, "split": a.split})
-        logger.info(f"{a.protocol}_{a.split}: {res}")
+        fps = a.acc_fps or (10.0 if a.dataset == "hocap" else 24.0)
+        res = self.evaluate(loader, per_seq_acc=True, fps=fps)
+        res.update({"ckpt": a.load_ckpt, "dataset": a.dataset, "template_frame": a.template_frame,
+                    "obj_upsampler": a.obj_upsampler, "acc_fps": fps})
+        res.update({"hocap_subset": a.hocap_subset, "hocap_hands": a.hocap_hands} if a.dataset == "hocap"
+                   else {"protocol": a.protocol, "split": a.split})
+        logger.info(f"{'HO-Cap ' + a.hocap_subset if a.dataset == 'hocap' else a.protocol + '_' + a.split}: {res}")
         if a.out:
             os.makedirs(op.dirname(a.out) or ".", exist_ok=True)
             json.dump(res, open(a.out, "w"), indent=2)
@@ -225,6 +253,12 @@ def main():
     p.add_argument("--lr_decay", type=float, default=0.1)
     p.add_argument("--grad_clip", type=float, default=150.0)
     p.add_argument("--max_dist", type=float, default=0.10)
+    p.add_argument("--dataset", choices=["hoigen", "hocap"], default="hoigen", help="eval: test data")
+    p.add_argument("--hocap_subset", choices=["all", "contact", "bimanual"], default="all",
+                   help="HO-Cap frames: all, a hand within 5 mm of the target object, or both hands within 5 mm")
+    p.add_argument("--hocap_hands", choices=["both", "any"], default="both",
+                   help="HO-Cap sequences: only those annotating both hands (default), or all")
+    p.add_argument("--acc_fps", type=float, default=0, help="frame rate for acc/* (default: 24 hoi_gen, 10 HO-Cap)")
     p.add_argument("--split_dir", default="splits", help="folder under the data root holding <protocol>_<split>.json")
     p.add_argument("--template_frame", choices=["urdf", "rest"], default="urdf",
                    help="object template orientation: URDF root frame, or its resting orientation in the world")

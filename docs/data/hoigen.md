@@ -327,3 +327,13 @@ python scripts_method/train.py --setup p2 --method field_sf_learned --template_f
 ```
 
 Both on one GPU (batch 64 in full precision needs ~10.6 GB each); ~4-6 it/s each, 2,923 iterations per epoch.
+
+Results (full P2 val, 34 sequences, 25,203 frames; `last.ckpt` as in ARCTIC's docs; `logs/hoigen_pre_*_rest_ego/results/`):
+
+| stage 1 | stage 2 | avg/ho (mm) | avg/oh (mm) | acc/ho | acc/oh |
+|---|---|---|---|---|---|
+| ARCTIC allocentric (`1f9ac0b15`) | ARCTIC egocentric (`58e200d16`, provided) | 8.83 | 9.18 | 2.42 | 2.29 |
+| hoi_gen, interpolated upsampler | ARCTIC egocentric | 8.91 | 11.50 | 2.48 | 2.36 |
+| hoi_gen, learned upsampler | ARCTIC egocentric | 8.83 | 11.47 | 2.52 | 2.64 |
+
+Both levelled off on `minival` from about epoch 35-45. One run each.
